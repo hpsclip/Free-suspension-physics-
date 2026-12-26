@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hunters Suspension Test</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;touch-action:none;background:#a9c4d8}canvas{display:block}</style>
+</head><body>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const T=THREE,V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
+const renderer=new T.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));renderer.shadowMap.enabled=true;
+document.body.appendChild(renderer.domElement);
+const scene=new T.Scene(),camera=new T.PerspectiveCamera(55,1,.1,500);
+scene.background=new T.Color(0xa9c4d8);scene.fog=new T.Fog(0xa9c4d8,60,180);
+function resize(){renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+scene.add(new T.HemisphereLight(0xdde8ff,0x55483a,.75));
+const sun=new T.DirectionalLight(0xfff0d8,.85);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);
+Object.assign(sun.shadow.camera,{left:-8,right:8,top:8,bottom:-8});scene.add(sun,sun.target);
+
+// ---- COURSE: one height function drives both the picture and the physics ----
+const smooth=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t)};
+const rocks=[];let seed=7;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
+for(let i=0;i<90;i++)rocks.push({x:rnd()*12-6,z:-82-rnd()*24,r:.5+rnd()*.8,h:.12+rnd()*.38});
+function height(x,z){
+  const side=1-smooth(7,9,Math.abs(x));if(!side)return 0;
+  const d=-z;let h=0;
+  if(d>10&&d<34){ // alternating mounds: left, right, left
+    const k=Math.floor((d-10)/4),f=(d-10)/4-k;
+    if((x<0)===(k%2===0))h=.5*Math.sin(f*Math.PI)**2*smooth(0,.6,Math.abs(x));
+  }
+  if(d>40&&d<58)h=.09*Math.sin((d-40)*Math.PI*1.25)**2;       // washboard
+  if(d>64&&d<72)h=(d-64)/8*1.4;                               // jump ramp
+  if(d>115&&d<142)h=.55*Math.sin((d-115)*Math.PI/4.5)**2;     // whoops
+  if(d>150&&d<166)h=d<158?.35:.7*(1-smooth(162,166,d));       // ledges
+  if(d>80&&d<108)for(const r of rocks){
+    const q=((x-r.x)**2+(z-r.z)**2)/(r.r*r.r);if(q<1)h=Math.max(h,r.h*(1-q));}
+  return h*side;
+}
+function normal(x,z){const e=.08;return V(height(x-e,z)-height(x+e,z),2*e,height(x,z-e)-height(x,z+e)).normalize()}
+{
+  const g=new T.PlaneGeometry(20,200,100,1000).rotateX(-Math.PI/2).translate(0,0,-80);
+  const p=g.attributes.position,col=[];
+  for(let i=0;i<p.count;i++){
+    const x=p.getX(i),z=p.getZ(i),h=height(x,z);p.setY(i,h);
+    const c=new T.Color(0x8a6f4d).offsetHSL(0,0,h*.14+((Math.floor(x/2)+Math.floor(z/2))&1?.025:-.025));
+    col.push(c.r,c.g,c.b);
+  }
+  g.setAttribute('color',new T.Float32BufferAttribute(col,3));g.computeVertexNormals();
+  const m=new T.Mesh(g,new T.MeshLambertMaterial({vertexColors:true}));m.receiveShadow=true;scene.add(m);
+  const flat=new T.Mesh(new T.PlaneGeometry(600,600).rotateX(-Math.PI/2),new T.MeshLambertMaterial({color:0x7d744f}));
+  flat.position.y=-.02;flat.receiveShadow=true;scene.add(flat);
+}
+
+// ---- TRUCK ----
+const car=new T.Group();scene.add(car);
+const mat=c=>new T.MeshStandardMaterial({color:c,roughness:.5,metalness:.3});
+const red=mat(0xc0392b),dark=mat(0x222428),steel=mat(0x9aa0a8),gold=mat(0xf2b705);
+function add(geo,m,x=0,y=0,z=0,parent=car){const o=new T.Mesh(geo,m);o.position.set(x,y,z);o.castShadow=true;parent.add(o);return o}
+const box=(a,b,c)=>new T.BoxGeometry(a,b,c),rod=r=>new T.CylinderGeometry(r,r,1,8);
+add(box(1.3,.3,3.5),dark,0,0,0);add(box(1.45,.4,1.1),red,0,.35,-1.15);
+add(box(1.45,.75,1.2),red,0,.52,0);add(box(1.47,.34,.9),dark,0,.66,-.05);
+add(box(1.45,.32,1.15),red,0,.31,1.18);add(box(1.6,.12,.15),steel,0,0,-1.85);
+const coil=[];for(let i=0;i<=120;i++){const a=i/120*Math.PI*14;coil.push(V(Math.cos(a)*.12,i/120-.5,Math.sin(a)*.12))}
+const coilGeo=new T.TubeGeometry(new T.CatmullRomCurve3(coil),160,.025,6);
+const R=.46,TRAVEL=.55,K=12000,C=1700;
+const wheels=[[-1.08,-1.35],[1.08,-1.35],[-1.08,1.35],[1.08,1.35]].map(([x,z])=>{
+  const hub=new T.Group();car.add(hub);
+  const spin=new T.Group();hub.add(spin);
+  add(new T.CylinderGeometry(R,R,.4,24).rotateZ(Math.PI/2),dark,0,0,0,spin);
+  add(new T.CylinderGeometry(.25,.25,.42,8).rotateZ(Math.PI/2),steel,0,0,0,spin);
+  for(let i=0;i<14;i++){const a=i/14*6.283;add(box(.42,.07,.1),dark,0,Math.cos(a)*R,Math.sin(a)*R,spin).rotation.x=a}
+  add(box(.44,.08,.38),gold,0,0,0,spin);
+  return {x,z,y:-.05,len:.3,prev:0,spinA:0,hub,spin,
+    arms:[-.3,.3].map(o=>({o,m:add(rod(.045),steel)})),spring:add(coilGeo,gold),shock:add(rod(.05),red)};
+});
+function strut(m,a,b){const d=b.clone().sub(a),l=d.length();m.position.copy(a).addScaledVector(d,.5);
+  m.quaternion.setFromUnitVectors(V(0,1,0),d.normalize());m.scale.y=l}
+
+// ---- PHYSICS ----
+const M=1200,I=V(1600,1900,700),vel=V(),spinV=V();
+let steer=0,flipped=0;
+function reset(){car.position.set(car.position.x*0,1.4,car.position.z);car.quaternion.identity();vel.set(0,0,0);spinV.set(0,0,0);for(const w of wheels)w.prev=0}
+reset();
+function step(dt,gas,turn){
+  const q=car.quaternion,inv=q.clone().invert(),P=car.position;
+  const up=V(0,1,0).applyQuaternion(q),F=V(0,-M*9.81,0),tau=V();
+  const spinW=spinV.clone().applyQuaternion(q);
+  const pointVel=r=>spinW.clone().cross(r).add(vel);
+  const push=(f,r)=>{F.add(f);tau.add(r.clone().cross(f))};
+  steer+=(turn*.55/(1+vel.length()*.06)-steer)*Math.min(1,dt*7);
+  wheels.forEach((w,i)=>{
+    const front=i<2,a=front?-steer:0;
+    const mount=V(w.x,w.y,w.z).applyQuaternion(q).add(P);
+    const fwd=V(-Math.sin(a),0,-Math.cos(a)).applyQuaternion(q);
+    // the tyre is round: feel for bumps in front of and behind the hub
+    let want=TRAVEL,raw=TRAVEL;
+    if(up.y>.3){
+      let L=w.len;
+      const cx=mount.x-up.x*L,cz=mount.z-up.z*L;let g=-9;
+      for(const o of [-.38,-.2,0,.2,.38])g=Math.max(g,height(cx+fwd.x*o,cz+fwd.z*o)+Math.sqrt(R*R-o*o)-R);
+      raw=(mount.y-g-R)/up.y;want=Math.max(0,Math.min(TRAVEL,raw));
+    }
+    w.len=want<w.len?want:Math.min(want,w.len+dt*3.5); // droops quickly, not instantly
+    const x=TRAVEL-w.len,rate=(x-w.prev)/dt;w.prev=x;
+    if(raw>=TRAVEL){w.spinA+=gas*25*dt;return}
+    const other=wheels[i^1];
+    let load=K*x+C*Math.max(-4,Math.min(4,rate))+3000*(x-(TRAVEL-other.len));
+    if(raw<0)load+=-raw*70000; // bump stop
+    load=Math.max(0,Math.min(load,22000));
+    const c=mount.clone().addScaledVector(up,-w.len),n=normal(c.x,c.z);
+    const contact=c.clone().addScaledVector(n,-R),r=contact.clone().sub(P);
+    push(n.clone().multiplyScalar(load),r);
+    const f=fwd.clone().addScaledVector(n,-fwd.dot(n)).normalize(),s=f.clone().cross(n);
+    const v=pointVel(r),vf=v.dot(f),vs=v.dot(s);
+    let long=gas*(gas*vf<0?5000:Math.abs(vf)<22?2400:0)-vf*(gas?30:220),lat=-vs*4500;
+    const grip=load*1.1,mag=Math.hypot(long,lat);if(mag>grip){long*=grip/mag;lat*=grip/mag}
+    const high=r.clone().addScaledVector(up,.35); // raise side force: less rollover
+    push(f.multiplyScalar(long),r);push(s.multiplyScalar(lat),high);
+    w.spinA+=vf*dt/R;
+  });
+  // chassis and roof hitting the ground
+  for(const x of [-.75,.75])for(const [y,z] of [[-.15,-1.8],[-.15,0],[-.15,1.75],[.9,-.6],[.9,.6]]){
+    const r=V(x,y,z).applyQuaternion(q),p=r.clone().add(P),depth=height(p.x,p.z)-p.y;
+    if(depth<=0)continue;
+    const n=normal(p.x,p.z),v=pointVel(r),vn=v.dot(n),load=Math.max(0,depth*50000-vn*4000);
+    push(n.clone().multiplyScalar(load).addScaledVector(v.addScaledVector(n,-vn),-Math.min(900,load*.3)),r);
+  }
+  F.addScaledVector(vel,-vel.length()*.6);
+  vel.addScaledVector(F,dt/M);P.addScaledVector(vel,dt);
+  const t=tau.applyQuaternion(inv),gyro=spinV.clone().cross(spinV.clone().multiply(I));
+  spinV.add(t.sub(gyro).divide(I).multiplyScalar(dt)).multiplyScalar(1-dt*.35);
+  const sp=spinV.length();
+  if(sp>1e-6)q.multiply(new T.Quaternion().setFromAxisAngle(spinV.clone().divideScalar(sp),sp*dt)).normalize();
+}
+function pose(){
+  wheels.forEach((w,i)=>{
+    const c=V(w.x,w.y-w.len,w.z),s=Math.sign(w.x);
+    w.hub.position.copy(c);w.hub.rotation.y=i<2?-steer:0;w.spin.rotation.x=-w.spinA;
+    const inner=V(c.x-s*.2,c.y,c.z);
+    for(const a of w.arms)strut(a.m,V(s*.4,-.12,w.z+a.o),inner);
+    const top=V(s*.72,.5,w.z),low=V(c.x-s*.28,c.y+.05,c.z);
+    strut(w.spring,top,low);strut(w.shock,top,low);
+  });
+}
+
+// ---- CONTROLS: keys, or an invisible joystick anywhere on a touch screen ----
+const keys={};let touch=null,orbit=1.05,drag=null;
+addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='KeyR')reset()});
+addEventListener('keyup',e=>keys[e.code]=false);
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false;touch=drag=null});
+const el=renderer.domElement;
+el.onpointerdown=e=>{
+  if(e.pointerType==='mouse'){drag=e.clientX;return}
+  if(touch){reset();return} // second finger = reset
+  touch={id:e.pointerId,x:e.clientX,y:e.clientY,dx:0,dy:0};
+};
+addEventListener('pointermove',e=>{
+  if(touch&&e.pointerId===touch.id){touch.dx=(e.clientX-touch.x)/60;touch.dy=(e.clientY-touch.y)/60}
+  if(drag!==null&&e.pointerType==='mouse'){orbit-=(e.clientX-drag)*.008;drag=e.clientX}
+});
+const end=e=>{if(e.pointerType==='mouse')drag=null;else if(touch&&e.pointerId===touch.id)touch=null};
+addEventListener('pointerup',end);addEventListener('pointercancel',end);
+
+let last=0,acc=0,heading=0;const look=V(0,1,0);
+const clamp=v=>Math.max(-1,Math.min(1,v));
+renderer.setAnimationLoop(t=>{
+  const dt=Math.min(t-last,50)/1000;last=t;
+  const k=(a,b)=>keys[a]||keys[b]?1:0;
+  let gas=k('KeyW','ArrowUp')-k('KeyS','ArrowDown'),turn=k('KeyD','ArrowRight')-k('KeyA','ArrowLeft');
+  if(touch){gas=clamp(-touch.dy);turn=clamp(touch.dx)}
+  for(acc+=dt;acc>1/240;acc-=1/240)step(1/240,gas,turn);
+  flipped=car.position.y<-5||V(0,1,0).applyQuaternion(car.quaternion).y<.25?flipped+dt:0;
+  if(flipped>2.5){reset();flipped=0}
+  pose();
+  const f=V(0,0,-1).applyQuaternion(car.quaternion),want=Math.atan2(-f.x,-f.z);
+  heading+=Math.atan2(Math.sin(want-heading),Math.cos(want-heading))*Math.min(1,dt*2.5);
+  const a=heading+orbit,dist=camera.aspect<1?11:7.5; // three-quarter side view shows the suspension
+  look.lerp(car.position,Math.min(1,dt*10));
+  camera.position.set(look.x+Math.sin(a)*dist,look.y+2,look.z+Math.cos(a)*dist);
+  camera.lookAt(look);
+  sun.position.set(look.x+6,look.y+12,look.z+4);sun.target.position.copy(look);
+  renderer.render(scene,camera);
+});
+</script>
+</body></html>
